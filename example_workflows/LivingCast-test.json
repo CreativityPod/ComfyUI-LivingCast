@@ -1,0 +1,54 @@
+{
+  "last_node_id": 6,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 6,
+      "type": "LivingCastFLOAT",
+      "pos": [
+        120,
+        80
+      ],
+      "size": [
+        480,
+        720
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "relative_mp4",
+          "type": "STRING",
+          "links": null,
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LivingCastFLOAT"
+      },
+      "widgets_values": [
+        "portrait.png",
+        "dialogue.wav",
+        "livingcast",
+        false,
+        25,
+        2,
+        true,
+        4,
+        "auto",
+        "none",
+        2.0,
+        1.0,
+        5.0,
+        982045898717762
+      ]
+    }
+  ],
+  "links": [],
+  "groups": [],
+  "config": {},
+  "extra": {},
+  "version": 0.4
+}

@@ -1,0 +1,21 @@
+{
+  "6": {
+    "class_type": "LivingCastFLOAT",
+    "inputs": {
+      "portrait": "portrait.png",
+      "audio": "dialogue.wav",
+      "clip_key": "livingcast",
+      "crop": false,
+      "fps": 25,
+      "batch_size": 2,
+      "keep_model_loaded": true,
+      "portrait_cache_size": 4,
+      "encoder": "auto",
+      "emotion": "none",
+      "a_cfg_scale": 2.0,
+      "r_cfg_scale": 1.0,
+      "e_cfg_scale": 5.0,
+      "seed": 982045898717762
+    }
+  }
+}

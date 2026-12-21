@@ -1,0 +1,167 @@
+"""Run with the ComfyUI Python environment. No weights or server required."""
+import importlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import hashlib
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent))
+pkg = importlib.import_module(ROOT.name)
+node, engine, encoder = pkg.node, pkg.engine, pkg.encoder
+
+
+class LivingCastTests(unittest.TestCase):
+    def test_examples(self):
+        spec = node.LivingCast.INPUT_TYPES()["required"]
+        ui = json.loads((ROOT / "example_workflows/LivingCast-test.json").read_text())
+        api = json.loads((ROOT / "examples/LivingCast-api.json").read_text())
+        self.assertEqual(len(ui["nodes"]), 1)
+        item = ui["nodes"][0]
+        prompt = api[str(item["id"])]
+        self.assertEqual(item["type"], prompt["class_type"])
+        self.assertEqual(pkg.NODE_CLASS_MAPPINGS[item["type"]], node.LivingCast)
+        self.assertEqual(set(prompt["inputs"]), set(spec))
+        self.assertEqual(item["widgets_values"], [prompt["inputs"][k] for k in spec])
+
+    def test_motion_clock(self):
+        for fps in (12, 15, 20, 25):
+            for samples in (777, 5120, 16000, 32901, 154002):
+                indices = engine.frame_indices(samples, 16000, fps, (samples + 639) // 640)
+                self.assertTrue(0 <= len(indices) * 16000 - samples * fps < 16000)
+                self.assertEqual(indices, sorted(set(indices)))
+                for frame, index in enumerate(indices):
+                    self.assertTrue(0 <= frame * 25 - index * fps < fps)
+
+    def test_device_routing(self):
+        with patch.object(encoder.sys, "platform", "darwin"):
+            self.assertEqual(encoder.encoders("mps", "auto"), ("h264_videotoolbox", "libx264"))
+            for device in ("cuda", "cpu"):
+                self.assertEqual(encoder.encoders(device, "auto"), ("libx264",))
+            self.assertEqual(encoder.encoders("mps", "libx264"), ("libx264",))
+        with patch.object(encoder.sys, "platform", "win32"):
+            self.assertEqual(encoder.encoders("cuda", "auto"), ("libx264",))
+
+    def test_model_device_and_cache(self):
+        runtime = engine.Runtime()
+        with patch.object(engine, "_load_agent") as load:
+            for name in ("cuda:1", "mps"):
+                device = torch.device(name)
+                self.assertFalse(runtime.load("models", device))
+                load.assert_called_with(Path("models/float"), device)
+                self.assertTrue(runtime.load("models", device))
+            self.assertEqual(load.call_count, 2)
+
+    def test_download_only_missing_and_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HF_HUB_OFFLINE": "0"}):
+            root = Path(tmp)
+            files = {"float.pth": b"test", "speech/config.json": b"{}"}
+            hashes = {k: hashlib.sha256(v).hexdigest() for k, v in files.items()}
+            (root / "float.pth").write_bytes(files["float.pth"])
+
+            def download(**kwargs):
+                self.assertEqual(kwargs["revision"], pkg.weights.REVISION)
+                self.assertEqual(kwargs["allow_patterns"], ["speech/config.json"])
+                folder = Path(kwargs["local_dir"]) / "speech"
+                folder.mkdir()
+                (folder / "config.json").write_bytes(b"{}")
+
+            with patch.object(pkg.weights, "SHA256", hashes), patch(
+                    "huggingface_hub.snapshot_download", side_effect=download) as fetch:
+                pkg.weights.ensure_models(root)
+                pkg.weights.ensure_models(root)
+                fetch.assert_called_once()
+                (root / "float.pth").write_bytes(b"broken")
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    pkg.weights.ensure_models(root)
+                self.assertEqual((root / "float.pth").read_bytes(), b"broken")
+
+    def test_offline_missing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HF_HUB_OFFLINE": "1"}):
+            with self.assertRaisesRegex(FileNotFoundError, "offline"):
+                pkg.weights.ensure_models(Path(tmp))
+
+    def test_flow_grid_cache(self):
+        decoder = importlib.import_module(ROOT.name + ".float_runtime.models.float.styledecoder")
+        layer = decoder.ToFlow(4, 8)
+        x = torch.randn(2, 4, 8, 8)
+        style = torch.randn(2, 8)
+        features = torch.randn(1, 4, 8, 8).expand_as(x)
+        with torch.inference_mode(), patch.object(decoder, "make_flow_grid", wraps=decoder.make_flow_grid) as make:
+            first = layer(x, style, features)
+            second = layer(x, style, features.contiguous())
+            make.assert_called_once()
+            self.assertEqual(layer.base_grid.shape, (1, 8, 8, 2))
+            self.assertNotIn("base_grid", layer.state_dict())
+            for a, b in zip(first, second):
+                torch.testing.assert_close(a, b)
+
+    def test_retry_and_no_overwrite(self):
+        def write(exe, temp, codec, fps, batches):
+            temp.write_bytes(b"partial")
+            if codec != "libx264":
+                raise encoder.EncoderError("test hardware failure")
+            temp.write_bytes(b"complete")
+
+        with tempfile.TemporaryDirectory() as root, patch.object(encoder, "_stream", side_effect=write), \
+                patch.object(encoder, "ffmpeg_path", return_value="ffmpeg"), \
+                patch.object(encoder.sys, "platform", "darwin"):
+            for i in (1, 2):
+                with self.assertLogs("LivingCast", "WARNING"):
+                    path, codec = encoder.save_clip(root, "test", 25, "mps", "auto", None)
+                self.assertEqual(path.name, f"test_{i:05}.mp4")
+                self.assertEqual(codec, "libx264")
+                self.assertEqual((root / path).read_bytes(), b"complete")
+            with patch.object(encoder, "_stream", side_effect=encoder.EncoderError("failed")):
+                with self.assertRaises(encoder.EncoderError):
+                    encoder.save_clip(root, "test", 25, "cuda", "auto", None)
+            self.assertEqual(len(list((root / path).parent.iterdir())), 2)
+
+    def test_reject_untrusted_paths(self):
+        with tempfile.TemporaryDirectory() as root:
+            valid = Path(root) / "input"
+            valid.mkdir()
+            (valid / "valid.wav").touch()
+            (Path(root) / "outside.wav").touch()
+            self.assertEqual(node.input_file(valid, "valid.wav", (".wav",)), valid.resolve() / "valid.wav")
+            for path in ("../outside.wav", r"..\outside.wav", "/outside.wav", "C:/outside.wav", "valid.wav:ads"):
+                with self.assertRaises(ValueError):
+                    node.input_file(valid, path, (".wav",))
+            with self.assertRaises(ValueError):
+                encoder.save_clip(root, "../key", 25, "cpu", "auto", None)
+
+    def test_batch_retry_and_interruption(self):
+        motion = torch.arange(5).reshape(-1, 1)
+        stats = {}
+
+        def decode(dec, face, chunk):
+            if len(chunk) > 2:
+                raise RuntimeError("simulated memory limit")
+            return chunk.flatten().tolist()
+
+        with patch.object(engine, "_decode", side_effect=decode), self.assertLogs("LivingCast", "WARNING"):
+            result = list(engine.decode_batches(None, None, motion, 4, Mock(), Mock(), stats))
+            self.assertEqual(result, [[0, 1], [2, 3], [4]])
+            self.assertEqual(stats["batch_size"], 2)
+            with self.assertRaises(InterruptedError):
+                list(engine.decode_batches(None, None, motion, 4, Mock(side_effect=InterruptedError), Mock(), {}))
+
+    def test_face_cache_content_crop_and_limit(self):
+        runtime = engine.Runtime()
+        agent = runtime.agent = Mock(rank=torch.device("cpu"))
+        agent.G.encode_image_into_latent.return_value = (None, None, [])
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "image.png"
+            path.write_bytes(b"a")
+            for crop, hit in ((False, False), (False, True), (True, False), (False, False)):
+                self.assertEqual(runtime.portrait(path, crop, 1)[1], hit)
+            path.write_bytes(b"b")
+            self.assertFalse(runtime.portrait(path, False, 1)[1])
+            self.assertFalse(runtime.portrait(path, False, 0)[1])
+            self.assertFalse(runtime.faces)
