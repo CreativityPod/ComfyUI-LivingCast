@@ -24,19 +24,27 @@ def input_file(root, name, extensions):
     return file
 
 
+def portrait_pixels(image):
+    """Convert a single ComfyUI IMAGE to the RGB bytes used by FLOAT."""
+    if image.ndim != 4 or image.shape[0] != 1 or image.shape[-1] != 3:
+        raise ValueError("Connect one still RGB portrait to portrait_image.")
+    return image[0].detach().clamp(0, 1).mul(255).round().to(
+        device="cpu", dtype=torch.uint8).contiguous().numpy()
+
+
 class LivingCast:
     CATEGORY = "Living Cast"
     FUNCTION = "render"
     OUTPUT_NODE = True
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("relative_mp4",)
-    DESCRIPTION = "Render a silent 512×512 clip from files relative to ComfyUI/input. Downloads missing FLOAT weights on first use."
+    DESCRIPTION = "Render a silent 512×512 clip. Connected image and audio inputs override their file paths. Missing FLOAT weights download on first use."
 
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
-            "portrait": ("STRING", {"default": "portrait.png"}),
-            "audio": ("STRING", {"default": "dialogue.wav"}),
+            "portrait": ("STRING", {"default": "portrait.png", "tooltip": "Portrait path under ComfyUI/input. Ignored when portrait_image is connected."}),
+            "audio": ("STRING", {"default": "dialogue.wav", "tooltip": "WAV path under ComfyUI/input. Ignored when driving_audio is connected."}),
             "clip_key": ("STRING", {"default": "livingcast"}),
             "crop": ("BOOLEAN", {"default": False}),
             "fps": ("INT", {"default": 25, "min": 1, "max": 25}),
@@ -50,6 +58,9 @@ class LivingCast:
             "e_cfg_scale": ("FLOAT", {"default": 5.0, "min": 1.0, "step": 0.1}),
             "seed": ("INT", {"default": 982045898717762, "min": 0, "max": 2**53 - 1,
                              "control_after_generate": False}),
+        }, "optional": {
+            "portrait_image": ("IMAGE", {"tooltip": "Connect Load Image to override the portrait path."}),
+            "driving_audio": ("AUDIO", {"tooltip": "Connect Load Audio to override the audio path."}),
         }}
 
     @classmethod
@@ -59,15 +70,17 @@ class LivingCast:
 
     @torch.inference_mode()
     def render(self, portrait, audio, clip_key, crop, fps, batch_size, keep_model_loaded,
-               portrait_cache_size, encoder, emotion, a_cfg_scale, r_cfg_scale, e_cfg_scale, seed):
+               portrait_cache_size, encoder, emotion, a_cfg_scale, r_cfg_scale, e_cfg_scale, seed,
+               portrait_image=None, driving_audio=None):
         import folder_paths
         import comfy.model_management as mm
         from comfy.utils import ProgressBar
 
         validate_key(clip_key)
         root = folder_paths.get_input_directory()
-        image = input_file(root, portrait, (".png", ".jpg", ".jpeg", ".webp"))
-        wav = input_file(root, audio, (".wav",))
+        image = (portrait_pixels(portrait_image) if portrait_image is not None else
+                 input_file(root, portrait, (".png", ".jpg", ".jpeg", ".webp")))
+        speech_source = driving_audio if driving_audio is not None else input_file(root, audio, (".wav",))
         device = mm.get_torch_device()
         context = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
         with _RUNTIME.lock, context:
@@ -78,7 +91,7 @@ class LivingCast:
                 stats["model_hit"] = _RUNTIME.load(folder_paths.models_dir, device)
                 agent = _RUNTIME.agent
                 face, stats["portrait_hit"] = _RUNTIME.portrait(image, crop, portrait_cache_size)
-                speech = agent.data_processor.default_aud_loader(str(wav)).unsqueeze(0)
+                speech = agent.data_processor.default_aud_loader(speech_source).unsqueeze(0)
                 mm.throw_exception_if_processing_interrupted()
                 motion = agent.G.sample(
                     {"r_s": face[1], "a": speech}, a_cfg_scale=a_cfg_scale,

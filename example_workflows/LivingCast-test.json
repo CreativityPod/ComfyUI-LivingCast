@@ -1,22 +1,105 @@
 {
   "last_node_id": 6,
-  "last_link_id": 0,
+  "last_link_id": 2,
   "nodes": [
     {
-      "id": 6,
-      "type": "LivingCastFLOAT",
+      "id": 1,
+      "type": "LoadImage",
       "pos": [
-        120,
+        60,
         80
       ],
       "size": [
-        480,
-        720
+        340,
+        400
       ],
       "flags": {},
       "order": 0,
       "mode": 0,
       "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "title": "1 · Load portrait",
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "portrait.png",
+        "image"
+      ]
+    },
+    {
+      "id": 2,
+      "type": "LoadAudio",
+      "pos": [
+        60,
+        560
+      ],
+      "size": [
+        340,
+        180
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "AUDIO",
+          "type": "AUDIO",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "title": "2 · Load speech",
+      "properties": {
+        "Node name for S&R": "LoadAudio"
+      },
+      "widgets_values": [
+        "dialogue.wav",
+        null,
+        null
+      ]
+    },
+    {
+      "id": 6,
+      "type": "LivingCastFLOAT",
+      "pos": [
+        520,
+        80
+      ],
+      "size": [
+        480,
+        880
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "portrait_image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "driving_audio",
+          "type": "AUDIO",
+          "link": 2
+        }
+      ],
       "outputs": [
         {
           "name": "relative_mp4",
@@ -29,8 +112,8 @@
         "Node name for S&R": "LivingCastFLOAT"
       },
       "widgets_values": [
-        "portrait.png",
-        "dialogue.wav",
+        "",
+        "",
         "livingcast",
         false,
         25,
@@ -43,12 +126,38 @@
         1.0,
         5.0,
         982045898717762
-      ]
+      ],
+      "title": "3 · Living Cast • Silent MP4"
     }
   ],
-  "links": [],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      6,
+      0,
+      "IMAGE"
+    ],
+    [
+      2,
+      2,
+      0,
+      6,
+      1,
+      "AUDIO"
+    ]
+  ],
   "groups": [],
   "config": {},
-  "extra": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        30,
+        10
+      ]
+    }
+  },
   "version": 0.4
 }

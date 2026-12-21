@@ -5,12 +5,12 @@ Turn a portrait and a spoken WAV file into a **silent 512 × 512 H.264 MP4** wit
 [Installation](#installation) · [FLOAT models](#install-the-float-models) · [First clip](#render-your-first-clip) · [Settings](#settings) · [API](#comfyui-api) · [Troubleshooting](#troubleshooting) · [License](#license)
 
 ```text
-Portrait ──┐
-           ├── Living Cast • FLOAT to MP4 ──► Silent MP4
-WAV ───────┘
+Load Image ── IMAGE ──┐
+                      ├── Living Cast • FLOAT to MP4 ──► Silent MP4
+Load Audio ── AUDIO ──┘
 ```
 
-LivingCast renders a complete clip before playback. For repeated dialogue, it can keep FLOAT loaded, reuse portrait features and decode frames in batches. It reads files directly from ComfyUI's input directory and streams decoded frames to FFmpeg.
+LivingCast renders a complete clip before playback. For repeated dialogue, it can keep FLOAT loaded, reuse portrait features and decode frames in batches. It accepts media from other nodes or reads files from ComfyUI's input directory, then streams decoded frames to FFmpeg.
 
 ## Installation
 
@@ -60,13 +60,15 @@ The main checkpoint animates the portrait. The two Wav2Vec folders supply the sp
 
 ## Render your first clip
 
-1. Restart ComfyUI and refresh the browser.
-2. Put a square, centered portrait at `ComfyUI/input/portrait.png` and a short recording at `ComfyUI/input/dialogue.wav`. Bring your own media.
-3. Drag [LivingCast-test.json](example_workflows/LivingCast-test.json) onto the canvas. You can also add **Living Cast → Living Cast • FLOAT to MP4** manually.
-4. Queue the workflow. Look for `ComfyUI/output/LivingCast/dialogue/livingcast_00001.mp4`. Each run creates a new numbered file.
-5. Play the original WAV alongside the clip to hear the dialogue. The MP4 has no audio track.
+1. Drag [LivingCast-test.json](example_workflows/LivingCast-test.json) onto the ComfyUI canvas after installing or updating LivingCast and restarting ComfyUI.
+2. In **1 · Load portrait** (Load Image), upload or select a single still image. A square, centered portrait works best.
+3. In **2 · Load speech** (Load Audio), upload or select a short recording. The example filenames are placeholders. You can use your own filenames.
+4. Leave the `portrait` and `audio` text fields blank in **3 · Living Cast**. The two connected loaders supply the media directly.
+5. Queue the workflow. Check the preview or open `ComfyUI/output/LivingCast/dialogue/livingcast_00001.mp4`. Each run creates a new numbered clip. Play the source recording separately to hear the dialogue.
 
-The `portrait` and `audio` fields accept paths **relative to the server's ComfyUI input directory**, such as `portraits/amy.webp` and `voices/line-01.wav`. Supported portraits are PNG, JPEG and WebP. Audio must be WAV.
+To build the workflow manually, connect **Load Image → IMAGE** to `portrait_image` and **Load Audio → AUDIO** to `driving_audio` on **Living Cast → Living Cast • FLOAT to MP4**. Connected audio is mixed to mono and resampled to 16 kHz for FLOAT.
+
+Each connected input overrides its corresponding path independently. With a socket disconnected, enter a path **relative to the server's ComfyUI input directory** in the corresponding text field. The file inputs accept PNG, JPEG or WebP portraits and WAV recordings, such as `portraits/amy.webp` and `voices/line-01.wav`.
 
 ## Settings
 
@@ -99,7 +101,7 @@ The decoder reuses a coordinate grid at each resolution and shares read-only por
 
 ## ComfyUI API
 
-[LivingCast-api.json](examples/LivingCast-api.json) contains the single-node graph in API format. The node class is `LivingCastFLOAT`. The example uses node ID `6`.
+[LivingCast-api.json](examples/LivingCast-api.json) uses a single node with file paths, so API clients can skip the canvas loaders. The node class is `LivingCastFLOAT`. The example uses node ID `6`.
 
 1. Place the media in the server's input directory. Set `graph["6"]["inputs"]["portrait"]` and `graph["6"]["inputs"]["audio"]` to their relative paths.
 2. Wrap the graph in a JSON object under the `prompt` key and send it to `POST /prompt`.
@@ -139,5 +141,3 @@ Model architecture and inference are adapted from [DeepBrain AI FLOAT](https://g
 
 LivingCast's original contributions are licensed under [CC BY-NC 4.0](LICENSE.md). You may share and adapt these contributions for noncommercial purposes with attribution and notice of changes.
 
-> [!IMPORTANT]
-> The bundled FLOAT runtime includes modified third-party code. DeepBrain AI's [license file](float_runtime/LICENSE.md) permits noncommercial adaptations, while its [README](https://github.com/deepbrainai-research/float/blob/3b5b2dfc3e65df26e7fbba17d9adb3f43747851c/README.md#license) specifies NoDerivatives and research use only. Confirm permission with DeepBrain AI before redistributing the combined package.

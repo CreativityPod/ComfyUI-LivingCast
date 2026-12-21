@@ -19,16 +19,56 @@ node, engine, encoder = pkg.node, pkg.engine, pkg.encoder
 
 class LivingCastTests(unittest.TestCase):
     def test_examples(self):
-        spec = node.LivingCast.INPUT_TYPES()["required"]
+        spec = node.LivingCast.INPUT_TYPES()
         ui = json.loads((ROOT / "example_workflows/LivingCast-test.json").read_text())
         api = json.loads((ROOT / "examples/LivingCast-api.json").read_text())
-        self.assertEqual(len(ui["nodes"]), 1)
-        item = ui["nodes"][0]
+        nodes = {n["id"]: n for n in ui["nodes"]}
+        self.assertCountEqual([n["type"] for n in ui["nodes"]], ["LoadImage", "LoadAudio", "LivingCastFLOAT"])
+        item = next(n for n in nodes.values() if n["type"] == "LivingCastFLOAT")
         prompt = api[str(item["id"])]
         self.assertEqual(item["type"], prompt["class_type"])
         self.assertEqual(pkg.NODE_CLASS_MAPPINGS[item["type"]], node.LivingCast)
-        self.assertEqual(set(prompt["inputs"]), set(spec))
-        self.assertEqual(item["widgets_values"], [prompt["inputs"][k] for k in spec])
+        self.assertEqual(set(prompt["inputs"]), set(spec["required"]))
+        expected = dict(prompt["inputs"], portrait="", audio="")
+        self.assertEqual(item["widgets_values"], [expected[k] for k in spec["required"]])
+
+        loaders = {"LoadImage": ("portrait_image", "portrait"), "LoadAudio": ("driving_audio", "audio")}
+        self.assertEqual(len(ui["links"]), 2)
+        for link, src, output, dst, slot, kind in ui["links"]:
+            loader = nodes[src]
+            socket, field = loaders.pop(loader["type"])
+            self.assertEqual(dst, item["id"])
+            self.assertEqual(item["inputs"][slot], {"name": socket, "type": kind, "link": link})
+            self.assertEqual(kind, spec["optional"][socket][0])
+            self.assertEqual(loader["outputs"][output]["type"], kind)
+            self.assertIn(link, loader["outputs"][output]["links"])
+            self.assertEqual(loader["widgets_values"][0], prompt["inputs"][field])
+        self.assertFalse(loaders)
+
+    def test_connected_portrait_pixels_and_cache(self):
+        runtime = engine.Runtime()
+        runtime.agent = Mock()
+        runtime.agent.G.encode_image_into_latent.return_value = (None, None, [])
+        image = torch.tensor([[[[0.0, 0.5, 1.0], [1.0, 0.0, 0.0]]]])
+        rgb = node.portrait_pixels(image)
+        self.assertEqual(rgb.tolist(), [[[0, 128, 255], [255, 0, 0]]])
+        self.assertFalse(runtime.portrait(rgb, False, 2)[1])
+        self.assertTrue(runtime.portrait(rgb.copy(), False, 2)[1])
+        self.assertFalse(runtime.portrait(rgb.reshape(2, 1, 3), False, 2)[1])
+        with self.assertRaisesRegex(ValueError, "one still"):
+            node.portrait_pixels(image.repeat(2, 1, 1, 1))
+
+    def test_connected_audio_downmix_and_resample(self):
+        inference = importlib.import_module(ROOT.name + ".float_runtime.inference")
+        processor = inference.Processor.__new__(inference.Processor)
+        processor.opt = Mock(sampling_rate=16000)
+        processor.audio_processor = inference.Wav2Vec2FeatureExtractor(sampling_rate=16000, do_normalize=False)
+        stereo = torch.stack([torch.ones(2400), torch.zeros(2400)]).unsqueeze(0)
+        mono = processor.default_aud_loader({"waveform": stereo, "sample_rate": 24000})
+        self.assertEqual(mono.shape, (1600,))
+        self.assertAlmostEqual(float(mono[800]), 0.5, places=4)
+        with self.assertRaisesRegex(ValueError, "single audio"):
+            processor.default_aud_loader({"waveform": stereo.repeat(2, 1, 1), "sample_rate": 24000})
 
     def test_motion_clock(self):
         for fps in (12, 15, 20, 25):

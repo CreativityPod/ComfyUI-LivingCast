@@ -44,17 +44,20 @@ class Runtime:
         self.model_key = key
         return False
 
-    def portrait(self, path, crop, limit):
+    def portrait(self, source, crop, limit):
         while len(self.faces) > limit:
             self.faces.popitem(last=False)
         if limit:
-            key = (hashlib.sha256(path.read_bytes()).digest(), crop)
+            if isinstance(source, Path):
+                key = ("file", hashlib.sha256(source.read_bytes()).digest(), crop)
+            else:
+                key = (source.shape, hashlib.sha256(source).digest(), crop)
             if key in self.faces:
                 self.faces.move_to_end(key)
                 return self.faces[key], True
 
         agent = self.agent
-        tensor = agent.data_processor.portrait(path, crop)
+        tensor = agent.data_processor.portrait(source, crop)
         identity, direction, features = agent.G.encode_image_into_latent(tensor)
         face = identity, agent.G.motion_autoencoder.dec.direction(direction), tuple(features)
         if limit:

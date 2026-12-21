@@ -52,11 +52,14 @@ class Processor:
         self.audio_processor = Wav2Vec2FeatureExtractor.from_pretrained(
             opt.wav2vec_model_path, local_files_only=True)
 
-    def portrait(self, path, crop):
-        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if image is None:
-            raise ValueError(f"Could not decode portrait {path.name}.")
-        rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    def portrait(self, source, crop):
+        if isinstance(source, np.ndarray):
+            rgb = source
+        else:
+            image = cv2.imdecode(np.fromfile(source, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                raise ValueError(f"Could not decode portrait {source.name}.")
+            rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
         if crop:
             rgb = self._crop(rgb)
         side = self.opt.input_size
@@ -85,8 +88,19 @@ class Processor:
         side = self.opt.input_size
         return cv2.resize(region, (side, side), interpolation=mode)
 
-    def default_aud_loader(self, path):
-        audio, rate = librosa.load(path, sr=self.opt.sampling_rate, mono=True)
+    def default_aud_loader(self, source):
+        rate = self.opt.sampling_rate
+        if isinstance(source, dict):
+            waveform = source["waveform"]
+            source_rate = int(source["sample_rate"])
+            if waveform.ndim != 3 or waveform.shape[0] != 1 or source_rate <= 0:
+                raise ValueError("Connect a single audio recording with a valid sample rate.")
+            # ComfyUI AUDIO has shape [batch, channels, samples].
+            audio = waveform[0].detach().to(device="cpu", dtype=torch.float32).mean(dim=0).numpy()
+            if source_rate != rate:
+                audio = librosa.resample(audio, orig_sr=source_rate, target_sr=rate)
+        else:
+            audio, _ = librosa.load(str(source), sr=rate, mono=True)
         if audio.size < 400 or not np.isfinite(audio).all():
-            raise ValueError("Use a valid WAV containing at least 25 ms of audio.")
+            raise ValueError("Use a recording containing at least 25 ms of valid audio.")
         return self.audio_processor(audio, sampling_rate=rate, return_tensors="pt").input_values[0]
