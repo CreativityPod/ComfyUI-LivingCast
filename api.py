@@ -8,8 +8,8 @@ from uuid import uuid4
 
 from aiohttp import web
 
-from .api_node import (EMOTIONS, MAX_SECONDS, MAX_WAV_BYTES, Upload, uploads, validate_wav)
-from .node import input_file
+from .api_node import MAX_SECONDS, MAX_WAV_BYTES, Upload, uploads, validate_wav
+from .node import EMOTIONS, input_file
 
 BASE = "/livingcast"
 NODE_ID = "1"

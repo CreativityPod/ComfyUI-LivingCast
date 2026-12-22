@@ -83,7 +83,7 @@
       ],
       "size": [
         480,
-        940
+        880
       ],
       "flags": {},
       "order": 2,
@@ -112,8 +112,6 @@
         "Node name for S&R": "LivingCastFLOAT"
       },
       "widgets_values": [
-        "",
-        "",
         "livingcast",
         false,
         25,
@@ -126,8 +124,7 @@
         1.0,
         5.0,
         982045898717762,
-        false,
-        true
+        false
       ],
       "title": "3 · Living Cast • FLOAT to MP4"
     }

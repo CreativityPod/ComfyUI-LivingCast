@@ -7,13 +7,12 @@ from uuid import uuid4
 
 import torch
 
-from .node import LivingCast
+from .node import RenderNode, input_file
 
 MAX_WAV_BYTES = 16 * 1024 * 1024
 MAX_SECONDS = 120
 MAX_PENDING_BYTES = 128 * 1024 * 1024
 MAX_PENDING = 64
-EMOTIONS = LivingCast.INPUT_TYPES()["required"]["emotion"][0]
 
 
 @dataclass(frozen=True)
@@ -40,6 +39,7 @@ class UploadStore:
     def pop(self, prompt_id):
         with self._lock:
             return self._pending.pop(prompt_id, None)
+
 
 uploads = UploadStore()
 
@@ -75,7 +75,7 @@ def save_upload(root, data):
     return target.relative_to(root).as_posix()
 
 
-class LivingCastApi(LivingCast):
+class LivingCastApi(RenderNode):
     DESCRIPTION = ("Queued by POST /livingcast/render. The request supplies the portrait and WAV. "
                    "Use Living Cast • FLOAT to MP4 for manual workflows.")
 
@@ -97,20 +97,22 @@ class LivingCastApi(LivingCast):
         if upload is None:
             raise ValueError("No pending WAV. Submit a new request to POST /livingcast/render.")
 
-        audio, waveform = "", None
+        root = folder_paths.get_input_directory()
+        image = input_file(root, upload.portrait, (".png", ".jpg", ".jpeg", ".webp"))
+        audio = None
         if keep_uploaded_audio:
-            audio = save_upload(folder_paths.get_input_directory(), upload.wav)
+            audio = save_upload(root, upload.wav)
+            speech_source = input_file(root, audio, (".wav",))
         else:
             samples, rate = sf.read(BytesIO(upload.wav), dtype="float32", always_2d=True)
-            waveform = {"waveform": torch.from_numpy(samples.T).unsqueeze(0), "sample_rate": rate}
+            speech_source = {"waveform": torch.from_numpy(samples.T).unsqueeze(0), "sample_rate": rate}
 
-        # Share the original renderer, lock, model and portrait cache without changing its inputs.
-        result = super().render(
-            portrait=upload.portrait, audio=audio, driving_audio=waveform, embed_audio=embed_audio,
-            keep_uploaded_audio=True, clip_key="livingcast", fps=upload.fps, emotion=upload.emotion,
+        result = self._render(
+            image=image, speech_source=speech_source, embed_audio=embed_audio,
+            clip_key="livingcast", fps=upload.fps, emotion=upload.emotion,
             crop=False, batch_size=2, keep_model_loaded=True, portrait_cache_size=4, encoder="auto",
             a_cfg_scale=2.0, r_cfg_scale=1.0, e_cfg_scale=5.0, seed=982045898717762)
         stats = result["ui"]["livingcast"][0]
         stats["audio_cleanup"] = "kept" if audio else "in_memory"
-        stats["audio_path"] = audio or None
+        stats["audio_path"] = audio
         return result

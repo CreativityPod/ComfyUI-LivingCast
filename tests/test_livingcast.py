@@ -9,7 +9,6 @@ import os
 import shutil
 import subprocess
 import threading
-from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -27,53 +26,12 @@ class AudioTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        folder = self.root / "LivingCast" / "audio"
-        folder.mkdir(parents=True)
-        content = b"test upload"
-        self.wav = folder / (hashlib.sha256(content).hexdigest() + ".wav")
-        self.wav.write_bytes(content)
-        self.name = self.wav.relative_to(self.root).as_posix()
 
-    def test_cleanup_only_verified_uploads(self):
-        for path in (self.root / self.wav.name, self.wav.parent / "manual.wav"):
-            path.write_bytes(self.wav.read_bytes())
-            name = path.relative_to(self.root).as_posix()
-            self.assertIsNone(audio_io.managed_upload(self.root, name, path))
-        self.assertIsNone(audio_io.managed_upload(self.root, self.name, {}))
-        self.assertIsNone(audio_io.managed_upload(self.root, "alias.wav", self.wav))
-        identity = audio_io.managed_upload(self.root, self.name, self.wav)
-        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "deleted")
-        self.assertFalse(self.wav.exists())
-
-    def test_replaced_or_unverified_upload_survives(self):
-        identity = audio_io.managed_upload(self.root, self.name, self.wav)
-        self.wav.write_bytes(b"changed during rendering")
-        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "changed")
-        identity = audio_io.managed_upload(self.root, self.name, self.wav)
-        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "hash_mismatch")
-        self.assertTrue(self.wav.exists())
-
-    def test_queued_upload_survives(self):
-        identity = audio_io.managed_upload(self.root, self.name, self.wav)
-        current = SimpleNamespace(prompt_id="current", node_id="6")
-        context = SimpleNamespace(get_executing_context=lambda: current)
-        job = {"6": {"inputs": {"audio": self.name}}}
-        queue = Mock()
-        server = SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue)))
-        running = [(0, "current", job)]
-        with patch.dict(sys.modules, {"server": server, "comfy_execution.utils": context}):
-            queue.get_current_queue_volatile.return_value = (running, [(1, "next", job)])
-            self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "in_use")
-            self.assertTrue(self.wav.exists())
-            queue.get_current_queue_volatile.return_value = (running, [])
-            self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "deleted")
-
-    def test_render_failure_preserves_upload(self):
+    def test_connected_render_failure_releases_temporary_wav(self):
         params = json.loads((ROOT / "examples/LivingCast-api.json").read_text())["6"]["inputs"]
-        params.update(audio=self.name, keep_uploaded_audio=False, embed_audio=True)
-        (self.root / params["portrait"]).touch()
+        source = {"waveform": torch.zeros(1, 1, 1600), "sample_rate": 16000}
+        params.update(portrait_image=torch.zeros(1, 4, 4, 3), driving_audio=source, embed_audio=True)
         paths = Mock(models_dir=self.root)
-        paths.get_input_directory.return_value = self.root
         comfy = Mock()
         comfy.model_management.get_torch_device.return_value = torch.device("cpu")
         modules = {"folder_paths": paths, "comfy": comfy, "comfy.model_management": comfy.model_management,
@@ -84,10 +42,13 @@ class AudioTests(unittest.TestCase):
         runtime.agent.opt.sampling_rate = 16000
         runtime.agent.G.sample.return_value = torch.zeros(1, 3, 512)
         with patch.dict(sys.modules, modules), patch.object(node, "_RUNTIME", runtime), \
-                patch.object(node, "save_clip", side_effect=encoder.EncoderError("failed")):
+                patch.object(node, "save_clip", side_effect=encoder.EncoderError("failed")) as save:
             with self.assertRaises(encoder.EncoderError):
                 node.LivingCast().render(**params)
-        self.assertTrue(self.wav.exists())
+        temporary_wav = save.call_args.args[-1]
+        self.assertFalse(temporary_wav.exists())
+        paths.get_input_directory.assert_not_called()
+        runtime.agent.data_processor.default_aud_loader.assert_called_once_with(source)
 
     def test_connected_audio_temp_cleanup_on_exception(self):
         source = {"waveform": torch.zeros(1, 1, 1600), "sample_rate": 16000}
@@ -127,26 +88,38 @@ class LivingCastTests(unittest.TestCase):
         prompt = api[str(item["id"])]
         self.assertEqual(item["type"], prompt["class_type"])
         self.assertEqual(pkg.NODE_CLASS_MAPPINGS[item["type"]], node.LivingCast)
-        widgets = list(spec["required"]) + ["embed_audio", "keep_uploaded_audio"]
-        self.assertEqual(set(prompt["inputs"]), set(widgets))
-        for name, default in (("embed_audio", False), ("keep_uploaded_audio", True)):
-            self.assertIs(spec["optional"][name][1]["default"], default)
-            self.assertIs(prompt["inputs"][name], default)
-        expected = dict(prompt["inputs"], portrait="", audio="")
-        self.assertEqual(item["widgets_values"], [expected[k] for k in widgets])
+        self.assertEqual(set(api), {str(n) for n in nodes})
+        self.assertEqual(set(spec["optional"]), {"embed_audio"})
+        self.assertFalse(spec["optional"]["embed_audio"][1]["default"])
+        self.assertEqual(set(prompt["inputs"]), set(spec["required"]) | set(spec["optional"]))
+        self.assertFalse({"portrait", "audio", "keep_uploaded_audio"} & prompt["inputs"].keys())
+        widgets = [key for key in spec["required"] if key not in ("portrait_image", "driving_audio")]
+        self.assertEqual(item["widgets_values"], [prompt["inputs"][k] for k in widgets + ["embed_audio"]])
 
-        loaders = {"LoadImage": ("portrait_image", "portrait"), "LoadAudio": ("driving_audio", "audio")}
+        loaders = {"LoadImage": ("portrait_image", "image"), "LoadAudio": ("driving_audio", "audio")}
         self.assertEqual(len(ui["links"]), 2)
         for link, src, output, dst, slot, kind in ui["links"]:
             loader = nodes[src]
             socket, field = loaders.pop(loader["type"])
             self.assertEqual(dst, item["id"])
             self.assertEqual(item["inputs"][slot], {"name": socket, "type": kind, "link": link})
-            self.assertEqual(kind, spec["optional"][socket][0])
+            self.assertEqual(kind, spec["required"][socket][0])
             self.assertEqual(loader["outputs"][output]["type"], kind)
             self.assertIn(link, loader["outputs"][output]["links"])
-            self.assertEqual(loader["widgets_values"][0], prompt["inputs"][field])
+            self.assertEqual(api[str(src)]["class_type"], loader["type"])
+            self.assertEqual(loader["widgets_values"][0], api[str(src)]["inputs"][field])
+            self.assertEqual(prompt["inputs"][socket], [str(src), output])
         self.assertFalse(loaders)
+
+    def test_visual_node_requires_connected_media(self):
+        params = json.loads((ROOT / "examples/LivingCast-api.json").read_text())["6"]["inputs"]
+        params.update(portrait_image=torch.zeros(1, 4, 4, 3),
+                      driving_audio={"waveform": torch.zeros(1, 1, 1600), "sample_rate": 16000})
+        for field in ("portrait_image", "driving_audio"):
+            with self.assertRaises(TypeError):
+                node.LivingCast().render(**{k: v for k, v in params.items() if k != field})
+            with self.assertRaisesRegex(ValueError, field):
+                node.LivingCast().render(**dict(params, **{field: "file.wav"}))
 
     def test_connected_portrait_pixels_and_cache(self):
         runtime = engine.Runtime()

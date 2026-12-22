@@ -28,16 +28,63 @@ Use a working ComfyUI installation with Python 3.10+ and PyTorch 2.6+.
 1. Drag the [example workflow](example_workflows/LivingCast-test.json) onto the ComfyUI canvas.
 2. In **Load Image**, choose a single portrait. A square image with a centered face works best.
 3. In **Load Audio**, choose a short WAV recording.
-4. In **Living Cast • FLOAT to MP4**, leave the `portrait` and `audio` paths blank. Enable `embed_audio` if you want sound.
+4. Connect both loaders to **Living Cast • FLOAT to MP4** as shown in the example. Turn on `embed_audio` for sound.
 5. Click **Queue**. Open the finished MP4 in `ComfyUI/output/LivingCast/dialogue/`. Each run creates a new numbered file.
+
+**Upgrading an older workflow?** Use the updated example or replace the Living Cast node and reconnect both loaders. Check your settings before queuing.
 
 If you run out of memory, set `batch_size` to `1` and turn off `keep_model_loaded`.
 
-## Use an external app
+## LivingCast render API
 
-Check [LivingCast on your local ComfyUI server](http://127.0.0.1:8188/livingcast/info) and use the [JavaScript client](examples/livingcast-render.mjs) to submit a portrait path and WAV. Both audio options default to off. Enable `keep_uploaded_audio` to save the original WAV in `ComfyUI/input/LivingCast/audio/`. Use a trusted server and keep job URLs private.
+Submit a portrait and a WAV directly to a running ComfyUI server. No workflow file is required. Open [`GET /livingcast/info`](http://127.0.0.1:8188/livingcast/info) to check that `render` is `true` and see the supported emotions and upload limits.
 
-If your app already submits ComfyUI workflows, use the [API workflow example](examples/LivingCast-api.json).
+### 1. Submit a clip
+
+Place `portrait.png` in **the server’s** `ComfyUI/input/` folder. Run this command from **the client folder** containing `dialogue.wav`. The example produces a video with sound.
+
+```bash
+curl --fail-with-body http://127.0.0.1:8188/livingcast/render \
+  -F portrait=portrait.png \
+  -F audio=@dialogue.wav \
+  -F embed_audio=true
+```
+
+| Form field | What to send |
+| --- | --- |
+| `portrait` | Required. PNG, JPEG or WebP path relative to `ComfyUI/input/`. |
+| `audio` | Required. Mono or stereo WAV, 8–96 kHz, 25 ms to 120 seconds, up to 16 MiB. |
+| `embed_audio` | Set to `true` for sound in the MP4. Defaults to `false`. |
+| `keep_uploaded_audio` | Set to `true` to save the original WAV in `ComfyUI/input/LivingCast/audio/`. Defaults to `false`. |
+| `fps` | Integer from 1 to 25. Defaults to 25. |
+| `emotion` | An emotion such as `happy`, or `none` for automatic detection (default). |
+
+### 2. Check progress
+
+HTTP `202 Accepted` means the job is queued. Copy the `job_id` from the response.
+
+```json
+{"job_id": "a24e71c8-904a-4354-94fd-933992670253", "status": "queued"}
+```
+
+Replace the example ID below with yours. Repeat the status request while the job is `queued` or `running`. Stop if it reports `failed` or `cancelled`.
+
+```bash
+job_id=a24e71c8-904a-4354-94fd-933992670253
+curl --fail-with-body "http://127.0.0.1:8188/livingcast/jobs/$job_id"
+```
+
+### 3. Download the MP4
+
+When the status is `completed`, use the returned `video_url` relative to the server address, or run this in the same shell.
+
+```bash
+curl --fail "http://127.0.0.1:8188/livingcast/jobs/$job_id/video" -o clip.mp4
+```
+
+To cancel a pending or running render, send `DELETE /livingcast/jobs/{job_id}` and check the status again. Use a trusted server and keep job URLs private.
+
+For app integration, see the [JavaScript client](examples/livingcast-render.mjs). If your app submits workflows to ComfyUI’s `/prompt` endpoint, use the [three-node workflow example](examples/LivingCast-api.json) instead.
 
 ## Credits and license
 

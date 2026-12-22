@@ -97,24 +97,34 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                                          fps="20", emotion="happy")
                 options = item[2]["1"]["inputs"]
                 self.assertEqual(options, {"embed_audio": embed, "keep_uploaded_audio": keep})
-                with patch.object(pkg.LivingCast, "render", return_value={"ui": {"livingcast": [{}]}}) as render:
+                with patch.object(cls, "_render", return_value={"ui": {"livingcast": [{}]}}) as render:
                     result = cls().render(**options)
                     with self.assertRaisesRegex(ValueError, "No pending WAV"):
                         cls().render(**options)
                 args = render.call_args.kwargs
                 self.assertIs(args["embed_audio"], embed)
-                self.assertEqual((args["portrait"], args["fps"], args["emotion"]), ("amy.png", 20, "happy"))
+                self.assertEqual((args["image"], args["fps"], args["emotion"]), (self.root / "amy.png", 20, "happy"))
                 path = result["ui"]["livingcast"][0]["audio_path"]
                 if keep:
                     self.assertEqual(Path(path).parent.as_posix(), "LivingCast/audio")
-                    self.assertEqual(args["audio"], path)
+                    self.assertEqual(args["speech_source"], self.root / path)
                     self.assertEqual((self.root / path).read_bytes(), wav_bytes())
                 else:
                     self.assertIsNone(path)
-                    self.assertEqual(args["driving_audio"]["waveform"].shape, (1, 2, 2400))
-                    self.assertEqual(args["driving_audio"]["sample_rate"], 24000)
+                    self.assertEqual(args["speech_source"]["waveform"].shape, (1, 2, 2400))
+                    self.assertEqual(args["speech_source"]["sample_rate"], 24000)
                     self.assertFalse((self.root / "LivingCast").exists())
         self.assertEqual(len(list(self.root.rglob("*.wav"))), 2)
+
+    async def test_default_graph_and_retention_on_failure(self):
+        item = await self.submit()
+        self.assertEqual(item[2], {"1": {"class_type": "LivingCastApi",
+                                         "inputs": {"embed_audio": False, "keep_uploaded_audio": False}}})
+        saved = await self.submit(keep_uploaded_audio="true")
+        with patch.object(pkg.LivingCastApi, "_render", side_effect=RuntimeError("failed")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                pkg.LivingCastApi().render(**saved[2]["1"]["inputs"])
+        self.assertEqual([p.read_bytes() for p in self.root.rglob("*.wav")], [wav_bytes()])
 
     async def test_invalid_input_and_limits(self):
         for fields in ({"portrait": "../amy.png"}, {"portrait": "/bad.png"}, {"audio": b"bad"},

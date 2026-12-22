@@ -1,9 +1,17 @@
 {
+  "1": {
+    "class_type": "LoadImage",
+    "inputs": {"image": "portrait.png"}
+  },
+  "2": {
+    "class_type": "LoadAudio",
+    "inputs": {"audio": "dialogue.wav"}
+  },
   "6": {
     "class_type": "LivingCastFLOAT",
     "inputs": {
-      "portrait": "portrait.png",
-      "audio": "dialogue.wav",
+      "portrait_image": ["1", 0],
+      "driving_audio": ["2", 0],
       "clip_key": "livingcast",
       "crop": false,
       "fps": 25,
@@ -16,8 +24,7 @@
       "r_cfg_scale": 1.0,
       "e_cfg_scale": 5.0,
       "seed": 982045898717762,
-      "embed_audio": false,
-      "keep_uploaded_audio": true
+      "embed_audio": false
     }
   }
 }
