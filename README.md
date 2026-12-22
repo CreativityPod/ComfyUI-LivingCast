@@ -1,12 +1,12 @@
 # ComfyUI-LivingCast
 
-Turn a portrait and a spoken WAV file into a **silent 512 × 512 H.264 MP4** with one ComfyUI node. LivingCast uses [FLOAT](https://github.com/deepbrainai-research/float) to animate the portrait. Your player controls the original audio, so you can switch portraits between speakers or play narration on its own.
+Turn a portrait and a spoken WAV file into a **512 × 512 H.264 MP4** with one ComfyUI node. LivingCast uses [FLOAT](https://github.com/deepbrainai-research/float) to animate the portrait. Clips are silent by default so your player can control dialogue timing. Enable `embed_audio` for a standalone video with sound.
 
 [Installation](#installation) · [FLOAT models](#install-the-float-models) · [First clip](#render-your-first-clip) · [Settings](#settings) · [API](#comfyui-api) · [Troubleshooting](#troubleshooting) · [License](#license)
 
 ```text
 Load Image ── IMAGE ──┐
-                      ├── Living Cast • FLOAT to MP4 ──► Silent MP4
+                      ├── Living Cast • FLOAT to MP4 ──► MP4 with optional AAC audio
 Load Audio ── AUDIO ──┘
 ```
 
@@ -64,7 +64,7 @@ The main checkpoint animates the portrait. The two Wav2Vec folders supply the sp
 2. In **1 · Load portrait** (Load Image), upload or select a single still image. A square, centered portrait works best.
 3. In **2 · Load speech** (Load Audio), upload or select a short recording. The example filenames are placeholders. You can use your own filenames.
 4. Leave the `portrait` and `audio` text fields blank in **3 · Living Cast**. The two connected loaders supply the media directly.
-5. Queue the workflow. Check the preview or open `ComfyUI/output/LivingCast/dialogue/livingcast_00001.mp4`. Each run creates a new numbered clip. Play the source recording separately to hear the dialogue.
+5. For a clip with sound, turn on `embed_audio`. Queue the workflow and open `ComfyUI/output/LivingCast/dialogue/livingcast_00001.mp4` in a media player. Each run creates a new numbered clip. The canvas preview may be muted.
 
 To build the workflow manually, connect **Load Image → IMAGE** to `portrait_image` and **Load Audio → AUDIO** to `driving_audio` on **Living Cast → Living Cast • FLOAT to MP4**. Connected audio is mixed to mono and resampled to 16 kHz for FLOAT.
 
@@ -75,6 +75,8 @@ Each connected input overrides its corresponding path independently. With a sock
 | Control | Default | What it does |
 | --- | --- | --- |
 | `clip_key` | `livingcast` | Sets the output basename. Use 1–96 ASCII letters, digits, underscores or hyphens. |
+| `embed_audio` | Off | Encode the source recording as an AAC track in the MP4. Leave off if your player already plays the speech. |
+| `keep_uploaded_audio` | On | Turn off to delete the verified LivingCast WAV upload after the MP4 is saved. See [audio handling](#audio-handling). |
 | `crop` | Off | Enables FLOAT face detection and cropping. With cropping off, non-square images stretch to fit the square frame. |
 | `fps` | 25 | Selects 1–25 output fps. FLOAT samples motion at 25 fps. At 20 fps, LivingCast decodes about 20% fewer frames. Duration rounds up by less than one output frame. |
 | `batch_size` | 2 | Decodes 1–8 frames at a time. Try 1 for lower memory use or 4 for throughput. Failed batches retry at smaller sizes. |
@@ -84,6 +86,16 @@ Each connected input overrides its corresponding path independently. With a sock
 | `emotion` | `none` | Predicts emotion from speech. Choose an explicit emotion to override prediction. |
 | `a_cfg_scale`, `r_cfg_scale`, `e_cfg_scale` | 2, 1, 5 | Adjust audio and emotion guidance. The reference control is preserved for workflow compatibility. The upstream guided sampling equation does not independently weight the reference. |
 | `seed` | Fixed | Keep this constant when comparing settings. |
+
+### Audio handling
+
+The toggles are independent. Both are optional in API prompts. Omitting them produces a silent video and keeps the recording.
+
+- **Embedding** uses the source recording before FLOAT converts it to 16 kHz mono. FFmpeg encodes the voice and video in one pass. For a connected `driving_audio` input, LivingCast creates a temporary WAV for FFmpeg and removes it after encoding, including retries or errors. With a file path, FFmpeg reads the WAV directly.
+- **Cleanup** applies only to the `audio` path under `ComfyUI/input/LivingCast/audio/`. The filename must match the SHA-256 digest of the WAV contents, such as `<64 lowercase hex digits>.wav`. ComfyUI's numbered duplicate suffix is accepted. Both the path and the file must remain unchanged during rendering.
+- **Protected inputs** include ordinary files, symlinks and connected audio, including **Load Audio** uploads. A connected waveform has no reliable source path. Failed renders leave the source in place. When another visible queued or running job directly references the upload, LivingCast skips cleanup. Keep retention on if other clients may reuse the file.
+
+For a disposable upload, pass the relative path in `audio`, leave `driving_audio` disconnected and set `keep_uploaded_audio` to `false`. To rerun after deletion, upload the WAV again. No other files in the folder are removed.
 
 ### Hardware and performance
 
@@ -108,7 +120,7 @@ The decoder reuses a coordinate grid at each resolution and shares read-only por
 3. Use the returned `prompt_id` to poll `GET /history/{prompt_id}` until the job finishes. Read `history[prompt_id]["outputs"]["6"]`.
 4. Use the `filename`, `subfolder` and `type` from `images[0]` as query parameters for `GET /view` to retrieve the MP4.
 
-The node also returns a video descriptor in `gifs[0]`, run statistics in `livingcast[0]` and the relative MP4 path through its `relative_mp4` string socket.
+The node also returns a video descriptor in `gifs[0]`, run statistics in `livingcast[0]` and the relative MP4 path through its `relative_mp4` string socket. The statistics include `embed_audio` and `audio_cleanup`. The cleanup result is `kept`, `deleted`, `not_managed`, `in_use`, `changed`, `hash_mismatch` or `cleanup_failed`.
 
 ## Troubleshooting
 

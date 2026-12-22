@@ -6,6 +6,7 @@ import time
 import torch
 
 from . import engine
+from .audio_io import cleanup_upload, encoder_audio, managed_upload
 from .encoder import save_clip, validate_key
 
 _RUNTIME = engine.Runtime()
@@ -38,7 +39,7 @@ class LivingCast:
     OUTPUT_NODE = True
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("relative_mp4",)
-    DESCRIPTION = "Render a silent 512×512 clip. Connected image and audio inputs override their file paths. Missing FLOAT weights download on first use."
+    DESCRIPTION = "Render a 512×512 MP4 with optional AAC audio. Connected inputs override their file paths. Missing FLOAT weights download on first use."
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -61,6 +62,10 @@ class LivingCast:
         }, "optional": {
             "portrait_image": ("IMAGE", {"tooltip": "Connect Load Image to override the portrait path."}),
             "driving_audio": ("AUDIO", {"tooltip": "Connect Load Audio to override the audio path."}),
+            "embed_audio": ("BOOLEAN", {
+                "default": False, "tooltip": "Include the source recording as an AAC track in the MP4."}),
+            "keep_uploaded_audio": ("BOOLEAN", {
+                "default": True, "tooltip": "Turn off to delete verified LivingCast/audio uploads after a successful render. Connected audio and other files are preserved."}),
         }}
 
     @classmethod
@@ -71,7 +76,7 @@ class LivingCast:
     @torch.inference_mode()
     def render(self, portrait, audio, clip_key, crop, fps, batch_size, keep_model_loaded,
                portrait_cache_size, encoder, emotion, a_cfg_scale, r_cfg_scale, e_cfg_scale, seed,
-               portrait_image=None, driving_audio=None):
+               portrait_image=None, driving_audio=None, embed_audio=False, keep_uploaded_audio=True):
         import folder_paths
         import comfy.model_management as mm
         from comfy.utils import ProgressBar
@@ -85,7 +90,10 @@ class LivingCast:
         context = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
         with _RUNTIME.lock, context:
             start = time.perf_counter()
-            stats = {"device": str(device), "fps": fps}
+            stats = {"device": str(device), "fps": fps, "embed_audio": embed_audio}
+            upload = None
+            if keep_uploaded_audio is False and driving_audio is None:
+                upload = managed_upload(root, audio, speech_source)
             try:
                 mm.throw_exception_if_processing_interrupted()
                 stats["model_hit"] = _RUNTIME.load(folder_paths.models_dir, device)
@@ -107,8 +115,13 @@ class LivingCast:
                                                  batch_size, mm.throw_exception_if_processing_interrupted,
                                                  progress.update, stats)
 
-                output, stats["encoder"] = save_clip(folder_paths.get_output_directory(), clip_key,
-                                                     fps, device.type, encoder, batches)
+                with encoder_audio(speech_source, embed_audio) as audio_path:
+                    output, stats["encoder"] = save_clip(folder_paths.get_output_directory(), clip_key,
+                                                         fps, device.type, encoder, batches, audio_path)
+                stats["audio_cleanup"] = "kept"
+                if keep_uploaded_audio is False:
+                    mm.throw_exception_if_processing_interrupted()
+                    stats["audio_cleanup"] = cleanup_upload(speech_source, upload)
             finally:
                 if not keep_model_loaded:
                     _RUNTIME.clear()

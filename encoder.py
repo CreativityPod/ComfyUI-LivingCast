@@ -1,4 +1,4 @@
-"""Stream RGB batches to a local silent MP4. Never start a shell."""
+"""Stream RGB batches and optionally encode the source audio into a local MP4."""
 import logging
 import os
 from pathlib import Path
@@ -32,12 +32,16 @@ def encoders(device_type, mode):
     return ("libx264",)
 
 
-def _stream(exe, target, codec, fps, batches):
+def _stream(exe, target, codec, fps, batches, audio_path=None):
     settings = (["-b:v", "4M", "-allow_sw", "0"] if codec == "h264_videotoolbox"
                 else ["-preset", "veryfast", "-crf", "19"])
+    audio = ["-an"] if audio_path is None else [
+        "-f", "wav", "-i", str(audio_path), "-map", "0:v:0", "-map", "1:a:0",
+        "-map_metadata", "-1", "-c:a", "aac", "-b:a", "160k",
+    ]
     cmd = [exe, "-hide_banner", "-loglevel", "error", "-y",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", "512x512",
-           "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", codec,
+           "-framerate", str(fps), "-i", "pipe:0", *audio, "-c:v", codec,
            *settings, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(target)]
     with tempfile.TemporaryFile() as errors:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -66,7 +70,7 @@ def validate_key(clip_key):
         raise ValueError("Use 1 to 96 letters, digits, underscores or hyphens for clip_key.")
 
 
-def save_clip(root, clip_key, fps, device_type, mode, batches):
+def save_clip(root, clip_key, fps, device_type, mode, batches, audio_path=None):
     """batches is a factory so an encoder retry can reuse the sampled motion."""
     validate_key(clip_key)
     root = Path(root).resolve()
@@ -79,7 +83,7 @@ def save_clip(root, clip_key, fps, device_type, mode, batches):
     try:
         for codec in encoders(device_type, mode):
             try:
-                _stream(exe, temp, codec, fps, batches)
+                _stream(exe, temp, codec, fps, batches, audio_path)
                 break
             except EncoderError as exc:
                 if codec == "libx264":

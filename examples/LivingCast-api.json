@@ -15,7 +15,9 @@
       "a_cfg_scale": 2.0,
       "r_cfg_scale": 1.0,
       "e_cfg_scale": 5.0,
-      "seed": 982045898717762
+      "seed": 982045898717762,
+      "embed_audio": false,
+      "keep_uploaded_audio": true
     }
   }
 }

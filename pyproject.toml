@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-livingcast"
 version = "0.1.0"
-description = "A local ComfyUI node for silent audio-driven talking portraits using FLOAT."
+description = "A local ComfyUI node for FLOAT talking portraits with optional embedded audio."
 readme = "README.md"
 license = { file = "LICENSE.md" }
 requires-python = ">=3.10"

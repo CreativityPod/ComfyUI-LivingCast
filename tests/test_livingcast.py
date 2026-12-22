@@ -6,6 +6,10 @@ import sys
 import tempfile
 import hashlib
 import os
+import shutil
+import subprocess
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,6 +19,101 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 pkg = importlib.import_module(ROOT.name)
 node, engine, encoder = pkg.node, pkg.engine, pkg.encoder
+audio_io = pkg.audio_io
+
+
+class AudioTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        folder = self.root / "LivingCast" / "audio"
+        folder.mkdir(parents=True)
+        content = b"test upload"
+        self.wav = folder / (hashlib.sha256(content).hexdigest() + ".wav")
+        self.wav.write_bytes(content)
+        self.name = self.wav.relative_to(self.root).as_posix()
+
+    def test_cleanup_only_verified_uploads(self):
+        for path in (self.root / self.wav.name, self.wav.parent / "manual.wav"):
+            path.write_bytes(self.wav.read_bytes())
+            name = path.relative_to(self.root).as_posix()
+            self.assertIsNone(audio_io.managed_upload(self.root, name, path))
+        self.assertIsNone(audio_io.managed_upload(self.root, self.name, {}))
+        self.assertIsNone(audio_io.managed_upload(self.root, "alias.wav", self.wav))
+        identity = audio_io.managed_upload(self.root, self.name, self.wav)
+        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "deleted")
+        self.assertFalse(self.wav.exists())
+
+    def test_replaced_or_unverified_upload_survives(self):
+        identity = audio_io.managed_upload(self.root, self.name, self.wav)
+        self.wav.write_bytes(b"changed during rendering")
+        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "changed")
+        identity = audio_io.managed_upload(self.root, self.name, self.wav)
+        self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "hash_mismatch")
+        self.assertTrue(self.wav.exists())
+
+    def test_queued_upload_survives(self):
+        identity = audio_io.managed_upload(self.root, self.name, self.wav)
+        current = SimpleNamespace(prompt_id="current", node_id="6")
+        context = SimpleNamespace(get_executing_context=lambda: current)
+        job = {"6": {"inputs": {"audio": self.name}}}
+        queue = Mock()
+        server = SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(prompt_queue=queue)))
+        running = [(0, "current", job)]
+        with patch.dict(sys.modules, {"server": server, "comfy_execution.utils": context}):
+            queue.get_current_queue_volatile.return_value = (running, [(1, "next", job)])
+            self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "in_use")
+            self.assertTrue(self.wav.exists())
+            queue.get_current_queue_volatile.return_value = (running, [])
+            self.assertEqual(audio_io.cleanup_upload(self.wav, identity), "deleted")
+
+    def test_render_failure_preserves_upload(self):
+        params = json.loads((ROOT / "examples/LivingCast-api.json").read_text())["6"]["inputs"]
+        params.update(audio=self.name, keep_uploaded_audio=False, embed_audio=True)
+        (self.root / params["portrait"]).touch()
+        paths = Mock(models_dir=self.root)
+        paths.get_input_directory.return_value = self.root
+        comfy = Mock()
+        comfy.model_management.get_torch_device.return_value = torch.device("cpu")
+        modules = {"folder_paths": paths, "comfy": comfy, "comfy.model_management": comfy.model_management,
+                   "comfy.utils": comfy.utils}
+        runtime = Mock(lock=threading.Lock())
+        runtime.portrait.return_value = ((None, None, []), False)
+        runtime.agent.data_processor.default_aud_loader.return_value = torch.zeros(1600)
+        runtime.agent.opt.sampling_rate = 16000
+        runtime.agent.G.sample.return_value = torch.zeros(1, 3, 512)
+        with patch.dict(sys.modules, modules), patch.object(node, "_RUNTIME", runtime), \
+                patch.object(node, "save_clip", side_effect=encoder.EncoderError("failed")):
+            with self.assertRaises(encoder.EncoderError):
+                node.LivingCast().render(**params)
+        self.assertTrue(self.wav.exists())
+
+    def test_connected_audio_temp_cleanup_on_exception(self):
+        source = {"waveform": torch.zeros(1, 1, 1600), "sample_rate": 16000}
+        with audio_io.encoder_audio(source, False) as path:
+            self.assertIsNone(path)
+        with self.assertRaises(InterruptedError):
+            with audio_io.encoder_audio(source, True) as path:
+                self.assertTrue(path.is_file())
+                raise InterruptedError()
+        self.assertFalse(path.exists())
+
+    @unittest.skipUnless(shutil.which("ffprobe"), "ffprobe required for stream inspection")
+    def test_real_mp4_tracks(self):
+        source = {"waveform": torch.zeros(1, 2, 4800), "sample_rate": 24000}
+        for embed in (False, True):
+            with audio_io.encoder_audio(source, embed) as path:
+                out, _ = encoder.save_clip(self.root, "test", 25, "cpu", "auto",
+                                           lambda: [bytes(512 * 512 * 3 * 5)], path)
+            streams = json.loads(subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_streams", "-of", "json", str(self.root / out)
+            ]))["streams"]
+            self.assertEqual([s["codec_name"] for s in streams], ["h264", "aac"] if embed else ["h264"])
+            if embed:
+                self.assertEqual(streams[1]["channels"], 2)
+                self.assertEqual(streams[1]["sample_rate"], "24000")
+                self.assertAlmostEqual(float(streams[1]["duration"]), 0.2, delta=0.04)
 
 
 class LivingCastTests(unittest.TestCase):
@@ -28,9 +127,13 @@ class LivingCastTests(unittest.TestCase):
         prompt = api[str(item["id"])]
         self.assertEqual(item["type"], prompt["class_type"])
         self.assertEqual(pkg.NODE_CLASS_MAPPINGS[item["type"]], node.LivingCast)
-        self.assertEqual(set(prompt["inputs"]), set(spec["required"]))
+        widgets = list(spec["required"]) + ["embed_audio", "keep_uploaded_audio"]
+        self.assertEqual(set(prompt["inputs"]), set(widgets))
+        for name, default in (("embed_audio", False), ("keep_uploaded_audio", True)):
+            self.assertIs(spec["optional"][name][1]["default"], default)
+            self.assertIs(prompt["inputs"][name], default)
         expected = dict(prompt["inputs"], portrait="", audio="")
-        self.assertEqual(item["widgets_values"], [expected[k] for k in spec["required"]])
+        self.assertEqual(item["widgets_values"], [expected[k] for k in widgets])
 
         loaders = {"LoadImage": ("portrait_image", "portrait"), "LoadAudio": ("driving_audio", "audio")}
         self.assertEqual(len(ui["links"]), 2)
@@ -143,7 +246,8 @@ class LivingCastTests(unittest.TestCase):
                 torch.testing.assert_close(a, b)
 
     def test_retry_and_no_overwrite(self):
-        def write(exe, temp, codec, fps, batches):
+        def write(exe, temp, codec, fps, batches, audio_path):
+            self.assertEqual(audio_path, Path("voice.wav"))
             temp.write_bytes(b"partial")
             if codec != "libx264":
                 raise encoder.EncoderError("test hardware failure")
@@ -154,7 +258,7 @@ class LivingCastTests(unittest.TestCase):
                 patch.object(encoder.sys, "platform", "darwin"):
             for i in (1, 2):
                 with self.assertLogs("LivingCast", "WARNING"):
-                    path, codec = encoder.save_clip(root, "test", 25, "mps", "auto", None)
+                    path, codec = encoder.save_clip(root, "test", 25, "mps", "auto", None, Path("voice.wav"))
                 self.assertEqual(path.name, f"test_{i:05}.mp4")
                 self.assertEqual(codec, "libx264")
                 self.assertEqual((root / path).read_bytes(), b"complete")
