@@ -1,0 +1,186 @@
+"""Exercise multipart submissions and worker handoff without weights or a listening socket."""
+import importlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+import wave
+
+from aiohttp import StreamReader, web
+from aiohttp.test_utils import make_mocked_request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT.parent))
+pkg = importlib.import_module(ROOT.name)
+api = importlib.import_module(ROOT.name + ".api")
+
+
+def wav_bytes():
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as f:
+        f.setparams((2, 2, 24000, 0, "NONE", ""))
+        f.writeframes(bytes(2400 * 4))
+    return stream.getvalue()
+
+
+def form(**overrides):
+    fields = {"portrait": "amy.png", "audio": wav_bytes(), **overrides}
+    body = bytearray()
+    for name, value in fields.items():
+        header = f'--boundary\r\nContent-Disposition: form-data; name="{name}"'
+        if name == "audio":
+            header += '; filename="../../outside.wav"'
+        body.extend((header + "\r\n\r\n").encode())
+        body.extend(value if isinstance(value, bytes) else value.encode())
+        body.extend(b"\r\n")
+    body.extend(b"--boundary--\r\n")
+    payload = StreamReader(Mock(_reading_paused=False), 65536)
+    payload.feed_data(bytes(body))
+    payload.feed_eof()
+    return make_mocked_request("POST", "/livingcast/render", payload=payload,
+                               headers={"Content-Type": "multipart/form-data; boundary=boundary"})
+
+
+class ApiTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        (self.root / "amy.png").touch()
+        self.context = SimpleNamespace(prompt_id="")
+        self.validate = AsyncMock(return_value=(True, None, ["1"], {}))
+        modules = {
+            "folder_paths": SimpleNamespace(get_input_directory=lambda: self.root,
+                                            get_output_directory=lambda: self.root),
+            "execution": SimpleNamespace(validate_prompt=self.validate),
+            "comfy_execution.utils": SimpleNamespace(get_executing_context=lambda: self.context),
+            "comfy_execution": SimpleNamespace(progress=SimpleNamespace(progress_registries={})),
+        }
+        p = patch.dict(sys.modules, modules)
+        p.start()
+        self.addCleanup(p.stop)
+        self.queue = Mock()
+        self.queue.get_current_queue_volatile.return_value = ([], [])
+        self.queue.get_history.return_value = {}
+        self.server = SimpleNamespace(app=web.Application(), routes=web.RouteTableDef(),
+                                      prompt_queue=self.queue, number=8)
+        self.api = api.register_routes(self.server)
+        self.addCleanup(self.api.collect)
+
+    async def submit(self, **fields):
+        response = await self.api.render(form(**fields))
+        self.assertEqual(response.status, 202, response.text)
+        self.job_id = json.loads(response.text)["job_id"]
+        item = self.queue.put.call_args.args[0]
+        self.context.prompt_id = item[1]
+        self.assertNotEqual(item[1], self.job_id)
+        self.assertEqual(item[4], ["1"])
+        self.assertEqual(item[2]["1"]["class_type"], "LivingCastApi")
+        self.validate.assert_awaited_with(item[1], item[2], None)
+        return item
+
+    async def job(self, method="GET", suffix=""):
+        request = make_mocked_request(method, "/livingcast/jobs/" + self.job_id + suffix,
+                                      match_info={"job_id": self.job_id})
+        return await self.api.job(request)
+
+    async def test_toggles_and_original_wav(self):
+        cls = pkg.NODE_CLASS_MAPPINGS["LivingCastApi"]
+        self.assertEqual(set(cls.INPUT_TYPES()["required"]), {"embed_audio", "keep_uploaded_audio"})
+        for keep in (False, True):
+            for embed in (False, True):
+                item = await self.submit(keep_uploaded_audio=str(keep), embed_audio=str(embed),
+                                         fps="20", emotion="happy")
+                options = item[2]["1"]["inputs"]
+                self.assertEqual(options, {"embed_audio": embed, "keep_uploaded_audio": keep})
+                with patch.object(pkg.LivingCast, "render", return_value={"ui": {"livingcast": [{}]}}) as render:
+                    result = cls().render(**options)
+                    with self.assertRaisesRegex(ValueError, "No pending WAV"):
+                        cls().render(**options)
+                args = render.call_args.kwargs
+                self.assertIs(args["embed_audio"], embed)
+                self.assertEqual((args["portrait"], args["fps"], args["emotion"]), ("amy.png", 20, "happy"))
+                path = result["ui"]["livingcast"][0]["audio_path"]
+                if keep:
+                    self.assertEqual(Path(path).parent.as_posix(), "LivingCast/audio")
+                    self.assertEqual(args["audio"], path)
+                    self.assertEqual((self.root / path).read_bytes(), wav_bytes())
+                else:
+                    self.assertIsNone(path)
+                    self.assertEqual(args["driving_audio"]["waveform"].shape, (1, 2, 2400))
+                    self.assertEqual(args["driving_audio"]["sample_rate"], 24000)
+                    self.assertFalse((self.root / "LivingCast").exists())
+        self.assertEqual(len(list(self.root.rglob("*.wav"))), 2)
+
+    async def test_invalid_input_and_limits(self):
+        for fields in ({"portrait": "../amy.png"}, {"portrait": "/bad.png"}, {"audio": b"bad"},
+                       {"embed_audio": "1"}, {"keep_uploaded_audio": "maybe"}, {"emotion": "bad"},
+                       {"fps": "0"}, {"fps": "26"}, {"fps": "1.5"}, {"prompt": "{}"}):
+            self.assertEqual((await self.api.render(form(**fields))).status, 400, fields)
+        with patch.object(api, "MAX_WAV_BYTES", 1024):
+            self.assertEqual((await self.api.render(form())).status, 413)
+        with patch.object(pkg.api_node, "MAX_PENDING_BYTES", 1):
+            self.assertEqual((await self.api.render(form())).status, 429)
+        self.queue.put.assert_not_called()
+
+    async def test_validation_and_queue_failure(self):
+        self.validate.return_value = (False, {"message": "bad graph"}, [], {})
+        self.assertEqual((await self.api.render(form())).status, 400)
+        self.queue.put.assert_not_called()
+        self.validate.return_value = (True, None, ["1"], {})
+        self.queue.put.side_effect = RuntimeError("queue unavailable")
+        with self.assertRaisesRegex(RuntimeError, "queue unavailable"):
+            await self.api.render(form())
+        self.assertIsNone(api.uploads.pop(self.queue.put.call_args.args[0][1]))
+
+    async def test_cancel_only_matching_job_and_external_queue_clear(self):
+        first = await self.submit()
+        second = await self.submit()
+        self.assertEqual(second[2]["1"]["inputs"], {"keep_uploaded_audio": False, "embed_audio": False})
+        self.queue.get_current_queue_volatile.return_value = ([], [first, second])
+        self.assertEqual(json.loads((await self.job()).text)["status"], "queued")
+        self.queue.delete_queue_item.side_effect = lambda predicate: predicate(second) and not predicate(first)
+        self.assertEqual(json.loads((await self.job("DELETE")).text)["status"], "cancelled")
+        self.queue.interrupt_if_running.assert_not_called()
+        self.assertIsNone(api.uploads.pop(second[1]))
+        self.queue.get_current_queue_volatile.return_value = ([], [])
+        self.api.collect()
+        self.assertIsNone(api.uploads.pop(first[1]))
+        with patch.object(api.time, "monotonic", return_value=float("inf")):
+            self.api.collect()
+        self.assertEqual((await self.job()).status, 404)
+
+    async def test_running_interrupt_and_failure(self):
+        item = await self.submit()
+        self.queue.get_current_queue_volatile.return_value = ([item], [])
+        self.assertEqual(json.loads((await self.job()).text)["status"], "running")
+        self.assertEqual((await self.job(suffix="/video")).status, 409)
+        self.queue.delete_queue_item.return_value = False
+        self.assertEqual((await self.job("DELETE")).status, 202)
+        self.queue.interrupt_if_running.assert_called_once_with(item[1])
+        self.queue.get_current_queue_volatile.return_value = ([], [])
+        for event, state in (("execution_interrupted", "cancelled"), ("execution_error", "failed")):
+            self.queue.get_history.return_value = {item[1]: {"status": {"messages": [(event, {})]}}}
+            self.assertEqual(json.loads((await self.job()).text)["status"], state)
+
+    async def test_completed_video_and_output_boundary(self):
+        item = await self.submit()
+        target = self.root / "LivingCast/dialogue/clip.mp4"
+        target.parent.mkdir(parents=True)
+        target.touch()
+        image = {"subfolder": "LivingCast/dialogue", "filename": target.name}
+        stats = {"frames": 100, "fps": 25, "seconds": 1.5, "embed_audio": False, "audio_path": None}
+        output = {"livingcast": [stats], "images": [image]}
+        self.queue.get_history.return_value = {
+            item[1]: {"status": {"completed": True}, "outputs": {"1": output}}}
+        result = json.loads((await self.job()).text)
+        self.assertEqual(result["duration"], 4)
+        self.assertEqual(result["video_url"], f"/livingcast/jobs/{self.job_id}/video")
+        self.assertIsInstance(await self.job(suffix="/video"), web.FileResponse)
+        image["filename"] = "../../outside.mp4"
+        (self.root / "outside.mp4").touch()
+        self.assertEqual((await self.job(suffix="/video")).status, 404)
