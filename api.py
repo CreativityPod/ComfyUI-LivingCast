@@ -3,6 +3,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import time
 from uuid import uuid4
 
@@ -81,7 +82,7 @@ class RenderAPI:
 
     async def info(self, request):
         return web.json_response({
-            "version": 1, "render": True, "node": "LivingCastApi",
+            "version": 1, "render": True, "node": "LivingCastApi", "video_path": True,
             "defaults": {"embed_audio": False, "keep_uploaded_audio": False, "fps": 25, "emotion": "none"},
             "emotions": EMOTIONS, "fps": [1, 25], "max_wav_bytes": MAX_WAV_BYTES,
             "max_seconds": MAX_SECONDS, "job_ttl_seconds": JOB_TTL,
@@ -214,15 +215,19 @@ class RenderAPI:
             return web.json_response({"status": "failed", "error": detail})
 
         stats = output["livingcast"][0]
+        item = output["images"][0]
+        if item["subfolder"] != "LivingCast/dialogue" or not re.fullmatch(r"[A-Za-z0-9_-]+\.mp4", item["filename"]):
+            return error("Video unavailable.", 404)
+        root = Path(folder_paths.get_output_directory()).resolve()
+        relative = Path(item["subfolder"]) / item["filename"]
+        path = root / relative
+        if path.resolve() != path or not path.is_file():
+            return error("Video unavailable.", 404)
         if video:
-            item = output["images"][0]
-            root = Path(folder_paths.get_output_directory()).resolve()
-            path = root / item["subfolder"] / item["filename"]
-            if path.resolve().parent != root / "LivingCast" / "dialogue" or path.suffix != ".mp4" or not path.is_file():
-                return error("Video unavailable.", 404)
             return web.FileResponse(path, headers={"Content-Type": "video/mp4"})
         return web.json_response({
             "status": "completed", "video_url": f"{BASE}/jobs/{job_id}/video",
+            "video_path": relative.as_posix(),
             "duration": stats["frames"] / stats["fps"], "frames": stats["frames"],
             "render_seconds": stats["seconds"], "embed_audio": stats["embed_audio"],
             "audio_path": stats["audio_path"],

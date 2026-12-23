@@ -107,9 +107,10 @@ class LivingCastApi(RenderNode):
             samples, rate = sf.read(BytesIO(upload.wav), dtype="float32", always_2d=True)
             speech_source = {"waveform": torch.from_numpy(samples.T).unsqueeze(0), "sample_rate": rate}
 
+        # A saved timeline must never pick up another line if a numbered clip is deleted.
         result = self._render(
             image=image, speech_source=speech_source, embed_audio=embed_audio,
-            clip_key="livingcast", fps=upload.fps, emotion=upload.emotion,
+            clip_key=f"livingcast_{uuid4().hex}", fps=upload.fps, emotion=upload.emotion,
             crop=False, batch_size=2, keep_model_loaded=True, portrait_cache_size=4, encoder="auto",
             a_cfg_scale=2.0, r_cfg_scale=1.0, e_cfg_scale=5.0, seed=982045898717762)
         stats = result["ui"]["livingcast"][0]

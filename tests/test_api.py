@@ -90,6 +90,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_toggles_and_original_wav(self):
         cls = pkg.NODE_CLASS_MAPPINGS["LivingCastApi"]
+        clip_keys = set()
         self.assertEqual(set(cls.INPUT_TYPES()["required"]), {"embed_audio", "keep_uploaded_audio"})
         for keep in (False, True):
             for embed in (False, True):
@@ -102,6 +103,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(ValueError, "No pending WAV"):
                         cls().render(**options)
                 args = render.call_args.kwargs
+                self.assertRegex(args["clip_key"], r"^livingcast_[0-9a-f]{32}$")
+                self.assertNotIn(args["clip_key"], clip_keys)
+                clip_keys.add(args["clip_key"])
                 self.assertIs(args["embed_audio"], embed)
                 self.assertEqual((args["image"], args["fps"], args["emotion"]), (self.root / "amy.png", 20, "happy"))
                 path = result["ui"]["livingcast"][0]["audio_path"]
@@ -178,6 +182,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads((await self.job()).text)["status"], state)
 
     async def test_completed_video_and_output_boundary(self):
+        self.assertTrue(json.loads((await self.api.info(None)).text)["video_path"])
         item = await self.submit()
         target = self.root / "LivingCast/dialogue/clip.mp4"
         target.parent.mkdir(parents=True)
@@ -190,7 +195,15 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         result = json.loads((await self.job()).text)
         self.assertEqual(result["duration"], 4)
         self.assertEqual(result["video_url"], f"/livingcast/jobs/{self.job_id}/video")
+        self.assertEqual(result["video_path"], "LivingCast/dialogue/clip.mp4")
         self.assertIsInstance(await self.job(suffix="/video"), web.FileResponse)
         image["filename"] = "../../outside.mp4"
         (self.root / "outside.mp4").touch()
+        self.assertEqual((await self.job()).status, 404)
         self.assertEqual((await self.job(suffix="/video")).status, 404)
+        image["filename"] = target.name
+        self.api.collect()
+        with patch.object(api.time, "monotonic", return_value=float("inf")):
+            self.api.collect()
+        self.assertEqual((await self.job(suffix="/video")).status, 404)
+        self.assertTrue((self.root / result["video_path"]).is_file())

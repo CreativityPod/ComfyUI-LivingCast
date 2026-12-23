@@ -82,6 +82,8 @@ When the status is `completed`, use the returned `video_url` relative to the ser
 curl --fail "http://127.0.0.1:8188/livingcast/jobs/$job_id/video" -o clip.mp4
 ```
 
+For later playback, save the completed job’s `video_path` alongside the server address. The path is relative to ComfyUI’s output folder. Use ComfyUI’s `/view` endpoint with `type=output`, `subfolder=LivingCast/dialogue` and the filename from that path. This works after the job URL expires as long as the MP4 stays in place.
+
 To cancel a pending or running render, send `DELETE /livingcast/jobs/{job_id}` and check the status again. Use a trusted server and keep job URLs private.
 
 For app integration, see the [JavaScript client](examples/livingcast-render.mjs). If your app submits workflows to ComfyUI’s `/prompt` endpoint, use the [three-node workflow example](examples/LivingCast-api.json) instead.
