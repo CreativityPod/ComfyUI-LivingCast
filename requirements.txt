@@ -1,12 +1,11 @@
-# Install in the existing ComfyUI environment with its device-specific PyTorch.
+# Install inside the existing ComfyUI environment with PyTorch 2.6+.
 numpy>=1.25
 opencv-python>=4.8
 librosa>=0.10
 soundfile>=0.12
-transformers>=4.50.3,<6
-huggingface-hub>=0.30,<2
-safetensors>=0.4.2
-timm>=1.0.9,<2
+transformers>=4.50.3,<5.16
+huggingface-hub>=0.30
+timm>=1.0.9
 torchdiffeq>=0.2.5
-face-alignment>=1.4.1,<2
+face-alignment>=1.4.1
 imageio-ffmpeg>=0.5
