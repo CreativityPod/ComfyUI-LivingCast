@@ -1,4 +1,4 @@
-"""Single-use audio for the workflow queued by POST /livingcast/render."""
+"""Single-use audio for the workflow queued by POST /api/livingcast/render."""
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -76,7 +76,7 @@ def save_upload(root, data):
 
 
 class LivingCastApi(RenderNode):
-    DESCRIPTION = ("Queued by POST /livingcast/render. The request supplies the portrait and WAV. "
+    DESCRIPTION = ("Queued by POST /api/livingcast/render. The request supplies the portrait and WAV. "
                    "Use Living Cast • FLOAT to MP4 for manual workflows.")
 
     @classmethod
@@ -95,7 +95,7 @@ class LivingCastApi(RenderNode):
         context = get_executing_context()
         upload = uploads.pop(context.prompt_id) if context else None
         if upload is None:
-            raise ValueError("No pending WAV. Submit a new request to POST /livingcast/render.")
+            raise ValueError("No pending WAV. Submit a new request to POST /api/livingcast/render.")
 
         root = folder_paths.get_input_directory()
         image = input_file(root, upload.portrait, (".png", ".jpg", ".jpeg", ".webp"))

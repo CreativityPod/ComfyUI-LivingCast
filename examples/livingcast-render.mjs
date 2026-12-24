@@ -9,9 +9,10 @@ export function livingCast(base = "http://127.0.0.1:8188") {
     return response.json()
   }
 
-  const jobPath = id => "/livingcast/jobs/" + encodeURIComponent(id)
+  const api = "/api/livingcast"
+  const jobPath = id => api + "/jobs/" + encodeURIComponent(id)
   return {
-    info: () => request("/livingcast/info"),
+    info: () => request(api + "/info"),
     submit({ portrait, audio, emotion = "none", fps = 25,
              embed_audio = false, keep_uploaded_audio = false }) {
       const body = new FormData()
@@ -21,12 +22,13 @@ export function livingCast(base = "http://127.0.0.1:8188") {
       body.append("fps", String(fps))
       body.append("embed_audio", String(embed_audio))
       body.append("keep_uploaded_audio", String(keep_uploaded_audio))
-      return request("/livingcast/render", { method: "POST", body })
+      return request(api + "/render", { method: "POST", body })
     },
     cancel: id => request(jobPath(id), { method: "DELETE" }),
     async status(id) {
-      const job = await request(jobPath(id))
-      if (job.video_url) job.video_url = new URL(job.video_url, base).href
+      const path = jobPath(id)
+      const job = await request(path)
+      if (job.video_url) job.video_url = new URL(path + "/video", base).href
       return job
     }
   }

@@ -13,7 +13,9 @@ from aiohttp import web
 from .api_node import MAX_SECONDS, MAX_WAV_BYTES, Upload, uploads, validate_wav
 from .node import EMOTIONS, input_file
 
-BASE = "/livingcast"
+# ComfyUI adds /api when it mounts the custom-node route table.
+ROUTE_BASE = "/livingcast"
+API_BASE = "/api" + ROUTE_BASE
 NODE_ID = "1"
 FIELDS = {"portrait", "audio", "fps", "emotion", "embed_audio", "keep_uploaded_audio"}
 MAX_READERS = 4
@@ -81,7 +83,7 @@ async def read_form(request):
         raise ValueError("fps must be an integer from 1 to 25.") from exc
     emotion = fields.get("emotion", "none")
     if not 1 <= fps <= 25 or emotion not in EMOTIONS:
-        raise ValueError("Invalid fps or emotion. See /livingcast/info.")
+        raise ValueError(f"Invalid fps or emotion. See {API_BASE}/info.")
     options = {}
     for name in ("embed_audio", "keep_uploaded_audio"):
         value = fields.get(name, "false").lower()
@@ -254,8 +256,10 @@ class RenderAPI:
             return error("Video unavailable.", 404)
         if video:
             return web.FileResponse(path, headers={"Content-Type": "video/mp4"})
+        # Older clients expect video links to use the same route prefix as job status.
+        base = API_BASE if request.path.startswith(API_BASE + "/") else ROUTE_BASE
         return web.json_response({
-            "status": "completed", "video_url": f"{BASE}/jobs/{job_id}/video",
+            "status": "completed", "video_url": f"{base}/jobs/{job_id}/video",
             "video_path": relative.as_posix(),
             "duration": stats["frames"] / stats["fps"], "frames": stats["frames"],
             "render_seconds": stats["seconds"], "embed_audio": stats["embed_audio"],
@@ -266,10 +270,10 @@ class RenderAPI:
 def register_routes(server):
     api = RenderAPI(server)
     server.app.cleanup_ctx.append(api.lifecycle)
-    server.routes.get(BASE + "/info")(api.info)
-    server.routes.get(BASE + "/portraits")(api.portraits)
-    server.routes.post(BASE + "/render")(api.render)
-    jobs = BASE + "/jobs/{job_id}"
+    server.routes.get(ROUTE_BASE + "/info")(api.info)
+    server.routes.get(ROUTE_BASE + "/portraits")(api.portraits)
+    server.routes.post(ROUTE_BASE + "/render")(api.render)
+    jobs = ROUTE_BASE + "/jobs/{job_id}"
     server.routes.get(jobs)(api.job)
     server.routes.delete(jobs)(api.job)
     server.routes.get(jobs + "/video")(api.job)

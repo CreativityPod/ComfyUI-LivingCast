@@ -6,6 +6,10 @@ Turn a portrait and a voice recording into a **512 × 512 MP4** in ComfyUI. Clip
 
 Use a working ComfyUI installation with Python 3.10+ and PyTorch 2.6+.
 
+In **ComfyUI Manager**, search for **LivingCast** (package ID `comfyui-livingcast`), install it, then restart ComfyUI. See the [ComfyUI Manager installation guide](https://docs.comfy.org/installation/install_custom_node).
+
+For a manual installation:
+
 1. Place the extracted folder at `ComfyUI/custom_nodes/ComfyUI-LivingCast/`.
 2. From the ComfyUI directory, install the [dependencies](requirements.txt) with the Python interpreter that runs ComfyUI.
 
@@ -37,16 +41,16 @@ If you run out of memory, set `batch_size` to `1` and turn off `keep_model_loade
 
 ## LivingCast render API
 
-Submit a portrait and a WAV directly to a running ComfyUI server. No workflow file is required. Open [`GET /livingcast/info`](http://127.0.0.1:8188/livingcast/info) to check that `render` is `true` and see the supported emotions and upload limits.
+Submit a portrait and a WAV directly to a running ComfyUI server. No workflow file is required. Open [`GET /api/livingcast/info`](http://127.0.0.1:8188/api/livingcast/info) to check that `render` is `true` and see the supported emotions and upload limits.
 
-To reuse portraits saved by Story Continuity Engine, call `GET /livingcast/portraits`. The response contains a `portraits` array of filenames from `input/LivingCast/portraits/`, newest first by modification time. Only hash-named PNG, JPEG and WebP files directly in that folder are listed. A missing folder returns an empty list. Prefix the chosen filename with `LivingCast/portraits/` for the render request. Listing and reusing a portrait leave the original file in place.
+To reuse portraits saved by Story Continuity Engine, call `GET /api/livingcast/portraits`. The response contains a `portraits` array of filenames from `input/LivingCast/portraits/`, newest first by modification time. Only hash-named PNG, JPEG and WebP files directly in that folder are listed. A missing folder returns an empty list. Prefix the chosen filename with `LivingCast/portraits/` for the render request. Listing and reusing a portrait leave the original file in place.
 
 ### 1. Submit a clip
 
 Place `portrait.png` in **the server’s** `ComfyUI/input/` folder. Run this command from **the client folder** containing `dialogue.wav`. The example produces a video with sound.
 
 ```bash
-curl --fail-with-body http://127.0.0.1:8188/livingcast/render \
+curl --fail-with-body http://127.0.0.1:8188/api/livingcast/render \
   -F portrait=portrait.png \
   -F audio=@dialogue.wav \
   -F embed_audio=true
@@ -73,7 +77,7 @@ Replace the example ID below with yours. Repeat the status request while the job
 
 ```bash
 job_id=a24e71c8-904a-4354-94fd-933992670253
-curl --fail-with-body "http://127.0.0.1:8188/livingcast/jobs/$job_id"
+curl --fail-with-body "http://127.0.0.1:8188/api/livingcast/jobs/$job_id"
 ```
 
 ### 3. Download the MP4
@@ -81,14 +85,14 @@ curl --fail-with-body "http://127.0.0.1:8188/livingcast/jobs/$job_id"
 When the status is `completed`, use the returned `video_url` relative to the server address, or run this in the same shell.
 
 ```bash
-curl --fail "http://127.0.0.1:8188/livingcast/jobs/$job_id/video" -o clip.mp4
+curl --fail "http://127.0.0.1:8188/api/livingcast/jobs/$job_id/video" -o clip.mp4
 ```
 
-For later playback, save the completed job’s `video_path` alongside the server address. The path is relative to ComfyUI’s output folder. Use ComfyUI’s `/view` endpoint with `type=output`, `subfolder=LivingCast/dialogue` and the filename from that path. This works after the job URL expires as long as the MP4 stays in place.
+For later playback, save the completed job’s `video_path` alongside the server address. The path is relative to ComfyUI’s output folder. Use ComfyUI’s `/api/view` endpoint with `type=output`, `subfolder=LivingCast/dialogue` and the filename from that path. This works after the job URL expires as long as the MP4 stays in place.
 
-To cancel a pending or running render, send `DELETE /livingcast/jobs/{job_id}` and check the status again. Use a trusted server and keep job URLs private.
+To cancel a pending or running render, send `DELETE /api/livingcast/jobs/{job_id}` and check the status again. Use a trusted server and keep job URLs private.
 
-For app integration, see the [JavaScript client](examples/livingcast-render.mjs). If your app submits workflows to ComfyUI’s `/prompt` endpoint, use the [three-node workflow example](examples/LivingCast-api.json) instead.
+For app integration, see the [JavaScript client](examples/livingcast-render.mjs). If your app submits workflows to ComfyUI’s `/api/prompt` endpoint, use the [three-node workflow example](examples/LivingCast-api.json) instead.
 
 ## Credits and license
 

@@ -42,7 +42,7 @@ def form(**overrides):
     payload = StreamReader(Mock(_reading_paused=False), 65536)
     payload.feed_data(bytes(body))
     payload.feed_eof()
-    return make_mocked_request("POST", "/livingcast/render", payload=payload,
+    return make_mocked_request("POST", "/api/livingcast/render", payload=payload,
                                headers={"Content-Type": "multipart/form-data; boundary=boundary"})
 
 
@@ -84,8 +84,8 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.validate.assert_awaited_with(item[1], item[2], None)
         return item
 
-    async def job(self, method="GET", suffix=""):
-        request = make_mocked_request(method, "/livingcast/jobs/" + self.job_id + suffix,
+    async def job(self, method="GET", suffix="", prefix="/api"):
+        request = make_mocked_request(method, prefix + "/livingcast/jobs/" + self.job_id + suffix,
                                       match_info={"job_id": self.job_id})
         return await self.api.job(request)
 
@@ -231,7 +231,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             item[1]: {"status": {"completed": True}, "outputs": {"1": output}}}
         result = json.loads((await self.job()).text)
         self.assertEqual(result["duration"], 4)
-        self.assertEqual(result["video_url"], f"/livingcast/jobs/{self.job_id}/video")
+        self.assertEqual(result["video_url"], f"/api/livingcast/jobs/{self.job_id}/video")
+        legacy = json.loads((await self.job(prefix="")).text)
+        self.assertEqual(legacy["video_url"], f"/livingcast/jobs/{self.job_id}/video")
         self.assertEqual(result["video_path"], "LivingCast/dialogue/clip.mp4")
         self.assertIsInstance(await self.job(suffix="/video"), web.FileResponse)
         image["filename"] = "../../outside.mp4"
