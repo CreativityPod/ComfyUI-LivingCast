@@ -39,6 +39,8 @@ If you run out of memory, set `batch_size` to `1` and turn off `keep_model_loade
 
 Submit a portrait and a WAV directly to a running ComfyUI server. No workflow file is required. Open [`GET /livingcast/info`](http://127.0.0.1:8188/livingcast/info) to check that `render` is `true` and see the supported emotions and upload limits.
 
+To reuse portraits saved by Story Continuity Engine, call `GET /livingcast/portraits`. The response contains a `portraits` array of filenames from `input/LivingCast/portraits/`, newest first by modification time. Only hash-named PNG, JPEG and WebP files directly in that folder are listed. A missing folder returns an empty list. Prefix the chosen filename with `LivingCast/portraits/` for the render request. Listing and reusing a portrait leave the original file in place.
+
 ### 1. Submit a clip
 
 Place `portrait.png` in **the server’s** `ComfyUI/input/` folder. Run this command from **the client folder** containing `dialogue.wav`. The example produces a video with sound.

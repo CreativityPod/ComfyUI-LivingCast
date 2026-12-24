@@ -4,6 +4,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import stat
 import time
 from uuid import uuid4
 
@@ -17,6 +18,25 @@ NODE_ID = "1"
 FIELDS = {"portrait", "audio", "fps", "emotion", "embed_audio", "keep_uploaded_audio"}
 MAX_READERS = 4
 JOB_TTL = 3600
+PORTRAIT_NAME = re.compile(r"[a-f0-9]{64}(?: \([0-9]+\))?\.(?:png|jpe?g|webp)")
+
+
+def saved_portraits(input_directory):
+    """List only SCE-managed files, newest first, without following symlinks."""
+    directory = Path(input_directory).resolve() / "LivingCast" / "portraits"
+    if directory.resolve() != directory or not directory.is_dir():
+        return []
+    entries = []
+    for path in directory.iterdir():
+        if not PORTRAIT_NAME.fullmatch(path.name):
+            continue
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(metadata.st_mode):
+            entries.append((-metadata.st_mtime_ns, path.name))
+    return [name for _, name in sorted(entries)]
 
 
 @dataclass
@@ -88,6 +108,15 @@ class RenderAPI:
             "max_seconds": MAX_SECONDS, "job_ttl_seconds": JOB_TTL,
             "cancel_running": hasattr(self.queue, "interrupt_if_running"),
         })
+
+    async def portraits(self, request):
+        import folder_paths
+
+        try:
+            names = await asyncio.to_thread(saved_portraits, folder_paths.get_input_directory())
+        except (OSError, RuntimeError):
+            return error("Cannot read saved portraits.", 500)
+        return web.json_response({"portraits": names}, headers={"Cache-Control": "no-store"})
 
     async def render(self, request):
         import execution
@@ -238,6 +267,7 @@ def register_routes(server):
     api = RenderAPI(server)
     server.app.cleanup_ctx.append(api.lifecycle)
     server.routes.get(BASE + "/info")(api.info)
+    server.routes.get(BASE + "/portraits")(api.portraits)
     server.routes.post(BASE + "/render")(api.render)
     jobs = BASE + "/jobs/{job_id}"
     server.routes.get(jobs)(api.job)

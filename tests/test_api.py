@@ -2,6 +2,7 @@
 import importlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -87,6 +88,42 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         request = make_mocked_request(method, "/livingcast/jobs/" + self.job_id + suffix,
                                       match_info={"job_id": self.job_id})
         return await self.api.job(request)
+
+    async def test_saved_portraits_read_only_and_newest_first(self):
+        self.assertIn(("GET", "/livingcast/portraits"), [(r.method, r.path) for r in self.server.routes])
+        folder = self.root / "LivingCast" / "portraits"
+        response = await self.api.portraits(None)
+        self.assertEqual(json.loads(response.text), {"portraits": []})
+        self.assertFalse(folder.exists())
+        folder.mkdir(parents=True)
+        names = ["a" * 64 + ".png", "b" * 64 + " (1).jpg", "c" * 64 + ".webp", "d" * 64 + ".jpeg"]
+        for n, name in enumerate(names, 1):
+            path = folder / name
+            path.touch()
+            os.utime(path, (n, n))
+        (folder / "other.png").touch()
+        (folder / ("e" * 64 + ".txt")).touch()
+        nested = folder / ("f" * 64 + ".png")
+        nested.mkdir()
+        (nested / ("0" * 64 + ".png")).touch()
+        response = await self.api.portraits(None)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(json.loads(response.text), {"portraits": names[::-1]})
+        self.queue.put.assert_not_called()
+
+    async def test_saved_portraits_skip_symlinks(self):
+        folder = self.root / "LivingCast" / "portraits"
+        folder.mkdir(parents=True)
+        name = "a" * 64 + ".png"
+        try:
+            (folder / name).symlink_to(self.root / "amy.png")
+        except OSError:
+            self.skipTest("Symlinks unavailable")
+        self.assertEqual(api.saved_portraits(self.root), [])
+        other = folder.rename(self.root / "other")
+        (other / ("b" * 64 + ".png")).touch()
+        folder.symlink_to(other, target_is_directory=True)
+        self.assertEqual(api.saved_portraits(self.root), [])
 
     async def test_toggles_and_original_wav(self):
         cls = pkg.NODE_CLASS_MAPPINGS["LivingCastApi"]
